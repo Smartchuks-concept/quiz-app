@@ -1,0 +1,1493 @@
+# QUIZ NIGHT: the whole app in one file.
+# Save this file in your GitHub repository at:  .github/workflows/build.yml
+# GitHub then writes out the project and builds an Android APK and a Windows app.
+# Download them from the Actions tab (Artifacts), or from Releases if you publish a tag like v1.0.0.
+
+name: Build apps
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write pubspec.yaml
+        run: |
+          mkdir -p quiz/.
+          cat > quiz/pubspec.yaml <<'QUIZ_EOF_7F3A'
+          name: quiz_night
+          description: Offline Wi-Fi quiz. One device hosts, the rest join. Android and Windows.
+          publish_to: "none"
+          version: 1.0.0+1
+
+          environment:
+            sdk: ">=3.5.0 <4.0.0"
+
+          dependencies:
+            flutter:
+              sdk: flutter
+            webview_flutter: ^4.9.0
+            wakelock_plus: ^1.2.8
+            file_picker: ^8.1.2
+            path_provider: ^2.1.4
+            url_launcher: ^6.3.0
+
+          flutter:
+            uses-material-design: true
+            assets:
+              - assets/index.html
+              - assets/questions/
+          QUIZ_EOF_7F3A
+      - name: Write lib/main.dart
+        run: |
+          mkdir -p quiz/lib
+          cat > quiz/lib/main.dart <<'QUIZ_EOF_7F3A'
+          import 'dart:async';
+          import 'dart:convert';
+          import 'dart:io';
+          import 'package:file_picker/file_picker.dart';
+          import 'package:flutter/material.dart';
+          import 'package:url_launcher/url_launcher.dart';
+          import 'package:wakelock_plus/wakelock_plus.dart';
+          import 'package:webview_flutter/webview_flutter.dart';
+          import 'quiz_server.dart';
+
+          void main() => runApp(const QuizApp());
+
+          const bg = Color(0xFF10192E), gold = Color(0xFFF5A524);
+          // Phones show the quiz inside the app. Windows opens it in the default browser.
+          final bool useWebView = Platform.isAndroid || Platform.isIOS;
+
+          Future<void> openQuiz(BuildContext context, String url, {required bool hosting, QuizServer? server}) async {
+            if (useWebView) {
+              await Navigator.push(context, MaterialPageRoute(builder: (_) => QuizWebPage(url: url, hosting: hosting, server: server)));
+            } else {
+              await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+            }
+          }
+
+          // Host picks .json or .csv question files from the device.
+          Future<void> importQuestions(BuildContext context, QuizServer server) async {
+            final r = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['json', 'csv'], withData: true, allowMultiple: true);
+            if (r == null) return;
+            final msgs = <String>[];
+            for (final f in r.files) {
+              try {
+                final bytes = f.bytes;
+                if (bytes == null) throw const FormatException('Could not read this file.');
+                final n = await server.importQuestions(f.name, utf8.decode(bytes, allowMalformed: true));
+                msgs.add('${f.name}: $n questions added');
+              } on FormatException catch (e) {
+                msgs.add('${f.name}: ${e.message}');
+              } catch (_) {
+                msgs.add('${f.name}: could not be imported');
+              }
+            }
+            if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msgs.join('\n'))));
+          }
+
+          class QuizApp extends StatelessWidget {
+            const QuizApp({super.key});
+            @override
+            Widget build(BuildContext context) => MaterialApp(
+                  title: 'Quiz night',
+                  debugShowCheckedModeBanner: false,
+                  theme: ThemeData(useMaterial3: true, scaffoldBackgroundColor: bg, colorScheme: ColorScheme.fromSeed(seedColor: gold, brightness: Brightness.dark)),
+                  home: const HomePage(),
+                );
+          }
+
+          // ---------------- Home: Host or Join ----------------
+          class HomePage extends StatefulWidget {
+            const HomePage({super.key});
+            @override
+            State<HomePage> createState() => _HomePageState();
+          }
+
+          class _HomePageState extends State<HomePage> {
+            bool busy = false;
+
+            Future<void> _host() async {
+              setState(() => busy = true);
+              final server = QuizServer();
+              try {
+                await server.start();
+                if (!mounted) return;
+                if (useWebView) {
+                  await openQuiz(context, 'http://127.0.0.1:${server.port}/host', hosting: true, server: server);
+                } else {
+                  await launchUrl(Uri.parse('http://localhost:${server.port}/host'), mode: LaunchMode.externalApplication);
+                  if (!mounted) return;
+                  await Navigator.push(context, MaterialPageRoute(builder: (_) => DesktopHostPage(server: server)));
+                }
+              } catch (e) {
+                if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not start hosting: $e')));
+              } finally {
+                await server.stop();
+                if (mounted) setState(() => busy = false);
+              }
+            }
+
+            @override
+            Widget build(BuildContext context) => Scaffold(
+                  body: SafeArea(
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 460),
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                            const Text('Quiz night', textAlign: TextAlign.center, style: TextStyle(fontSize: 38, fontWeight: FontWeight.w800)),
+                            const SizedBox(height: 8),
+                            const Text('Works on any Wi-Fi or hotspot, even with no internet.', textAlign: TextAlign.center, style: TextStyle(color: Colors.white70)),
+                            const SizedBox(height: 36),
+                            FilledButton(
+                              style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(56), backgroundColor: gold, foregroundColor: bg),
+                              onPressed: busy ? null : _host,
+                              child: Text(busy ? 'Starting…' : 'Host a quiz', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                            ),
+                            const SizedBox(height: 14),
+                            OutlinedButton(
+                              style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(56)),
+                              onPressed: busy ? null : () => Navigator.push(context, MaterialPageRoute(builder: (_) => const JoinPage())),
+                              child: const Text('Join a quiz', style: TextStyle(fontSize: 18)),
+                            ),
+                          ]),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+          }
+
+          // ---------------- Windows host screen ----------------
+          class DesktopHostPage extends StatefulWidget {
+            final QuizServer server;
+            const DesktopHostPage({super.key, required this.server});
+            @override
+            State<DesktopHostPage> createState() => _DesktopHostPageState();
+          }
+
+          class _DesktopHostPageState extends State<DesktopHostPage> {
+            List<String> urls = [];
+
+            @override
+            void initState() {
+              super.initState();
+              WakelockPlus.enable();
+              widget.server.lanUrls().then((u) { if (mounted) setState(() => urls = u); });
+            }
+
+            @override
+            void dispose() {
+              WakelockPlus.disable();
+              super.dispose();
+            }
+
+            Future<void> _open(String path) => launchUrl(Uri.parse('http://localhost:${widget.server.port}$path'), mode: LaunchMode.externalApplication);
+
+            @override
+            Widget build(BuildContext context) => Scaffold(
+                  appBar: AppBar(title: const Text('You are hosting'), backgroundColor: bg),
+                  body: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: ListView(children: [
+                      const Text('Players on the same Wi-Fi open one of these addresses:', style: TextStyle(fontSize: 16)),
+                      const SizedBox(height: 10),
+                      if (urls.isEmpty) const Text('No Wi-Fi address found. Connect this computer to the Wi-Fi or hotspot.', style: TextStyle(color: Colors.white70)),
+                      for (final u in urls) SelectableText(u, style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w800, color: gold)),
+                      const SizedBox(height: 8),
+                      const Text('Or they can use the Join button in this app on their phone or laptop.', style: TextStyle(color: Colors.white70)),
+                      const SizedBox(height: 24),
+                      Wrap(spacing: 12, runSpacing: 12, children: [
+                        FilledButton(onPressed: () => _open('/host'), child: const Text('Open host panel')),
+                        FilledButton.tonal(onPressed: () => _open('/board'), child: const Text('Open big screen')),
+                        FilledButton.tonal(onPressed: () => importQuestions(context, widget.server), child: const Text('Import questions')),
+                        OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Stop hosting')),
+                      ]),
+                      const SizedBox(height: 20),
+                      const Text('Keep this window open while the quiz runs. If Windows asks about the firewall, allow Private networks.', style: TextStyle(color: Colors.white70)),
+                    ]),
+                  ),
+                );
+          }
+
+          // ---------------- Join: find hosts on the Wi-Fi, or type the address ----------------
+          class JoinPage extends StatefulWidget {
+            const JoinPage({super.key});
+            @override
+            State<JoinPage> createState() => _JoinPageState();
+          }
+
+          class _JoinPageState extends State<JoinPage> {
+            final Map<String, DateTime> seen = {};
+            final ctl = TextEditingController();
+            RawDatagramSocket? sock;
+            Timer? prune;
+
+            @override
+            void initState() {
+              super.initState();
+              _listen();
+              prune = Timer.periodic(const Duration(seconds: 3), (_) {
+                final before = seen.length;
+                seen.removeWhere((_, t) => DateTime.now().difference(t).inSeconds > 8);
+                if (mounted && before != seen.length) setState(() {});
+              });
+            }
+
+            Future<void> _listen() async {
+              try {
+                sock = await RawDatagramSocket.bind(InternetAddress.anyIPv4, discoveryPort, reuseAddress: true);
+                sock!.listen((ev) {
+                  if (ev != RawSocketEvent.read) return;
+                  final d = sock?.receive();
+                  if (d == null) return;
+                  final p = utf8.decode(d.data, allowMalformed: true).split('|');
+                  if (p.length >= 3 && p[0] == 'QUIZHOST' && mounted) {
+                    setState(() => seen['${d.address.address}:${p[1]}'] = DateTime.now());
+                  }
+                });
+              } catch (_) {}
+            }
+
+            @override
+            void dispose() {
+              prune?.cancel();
+              sock?.close();
+              ctl.dispose();
+              super.dispose();
+            }
+
+            void _open(String addr) {
+              var a = addr.trim();
+              if (a.isEmpty) return;
+              if (!a.startsWith('http')) a = 'http://$a';
+              if (!RegExp(r':\d+$').hasMatch(a)) a = '$a:3000';
+              openQuiz(context, a, hosting: false);
+            }
+
+            @override
+            Widget build(BuildContext context) => Scaffold(
+                  appBar: AppBar(title: const Text('Join a quiz'), backgroundColor: bg),
+                  body: Padding(
+                    padding: const EdgeInsets.all(20),
+                    child: ListView(children: [
+                      const Text('Quizzes found on this Wi-Fi', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                      const SizedBox(height: 8),
+                      if (seen.isEmpty) const Text('Looking… make sure you are on the same Wi-Fi as the host.', style: TextStyle(color: Colors.white70)),
+                      for (final a in seen.keys)
+                        Card(child: ListTile(title: Text(a), subtitle: const Text('Tap to join'), trailing: const Icon(Icons.chevron_right), onTap: () => _open(a))),
+                      const SizedBox(height: 28),
+                      const Text('Or type the host address', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                      const SizedBox(height: 8),
+                      TextField(
+                        controller: ctl,
+                        keyboardType: TextInputType.url,
+                        decoration: const InputDecoration(border: OutlineInputBorder(), hintText: '192.168.43.1:3000'),
+                        onSubmitted: _open,
+                      ),
+                      const SizedBox(height: 12),
+                      FilledButton(onPressed: () => _open(ctl.text), child: const Text('Join')),
+                    ]),
+                  ),
+                );
+          }
+
+          // ---------------- The quiz screens inside the phone app ----------------
+          class QuizWebPage extends StatefulWidget {
+            final String url;
+            final bool hosting;
+            final QuizServer? server;
+            const QuizWebPage({super.key, required this.url, required this.hosting, this.server});
+            @override
+            State<QuizWebPage> createState() => _QuizWebPageState();
+          }
+
+          class _QuizWebPageState extends State<QuizWebPage> {
+            late final WebViewController c;
+
+            @override
+            void initState() {
+              super.initState();
+              WakelockPlus.enable(); // keep the screen on so the host server stays alive
+              c = WebViewController()
+                ..setJavaScriptMode(JavaScriptMode.unrestricted)
+                ..setBackgroundColor(bg)
+                ..loadRequest(Uri.parse(widget.url));
+            }
+
+            @override
+            void dispose() {
+              WakelockPlus.disable();
+              super.dispose();
+            }
+
+            @override
+            Widget build(BuildContext context) => PopScope(
+                  canPop: false,
+                  onPopInvokedWithResult: (didPop, _) async {
+                    if (didPop) return;
+                    final ok = await showDialog<bool>(
+                      context: context,
+                      builder: (ctx) => AlertDialog(
+                        title: Text(widget.hosting ? 'Stop hosting?' : 'Leave the quiz?'),
+                        content: Text(widget.hosting ? 'The quiz ends for everyone.' : 'You can join again later.'),
+                        actions: [
+                          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Stay')),
+                          TextButton(onPressed: () => Navigator.pop(ctx, true), child: Text(widget.hosting ? 'Stop' : 'Leave')),
+                        ],
+                      ),
+                    );
+                    if (ok == true && context.mounted) Navigator.of(context).pop();
+                  },
+                  child: Scaffold(
+                    body: SafeArea(child: WebViewWidget(controller: c)),
+                    bottomNavigationBar: (widget.hosting && widget.server != null)
+                        ? SafeArea(child: TextButton.icon(onPressed: () => importQuestions(context, widget.server!), icon: const Icon(Icons.upload_file), label: const Text('Import questions')))
+                        : null,
+                  ),
+                );
+          }
+          QUIZ_EOF_7F3A
+      - name: Write lib/quiz_server.dart
+        run: |
+          mkdir -p quiz/lib
+          cat > quiz/lib/quiz_server.dart <<'QUIZ_EOF_7F3A'
+          // The quiz server that runs INSIDE the host phone. Same rules as the web version:
+          // first correct answer wins the point for that player's group.
+          import 'dart:async';
+          import 'dart:convert';
+          import 'dart:io';
+          import 'dart:math';
+          import 'package:flutter/services.dart' show rootBundle;
+          import 'package:path_provider/path_provider.dart';
+
+          const int discoveryPort = 41234;
+
+          class Question {
+            final String q;
+            final List<String> options;
+            final int answer;
+            Question(this.q, this.options, this.answer);
+          }
+
+          class Section {
+            final String title;
+            final List<Question> questions;
+            Section(this.title, this.questions);
+          }
+
+          class Player {
+            final String id, ref, name;
+            String group;
+            num score = 0;
+            Player(this.id, this.ref, this.name, this.group);
+          }
+
+          class ApiError implements Exception {
+            final int status;
+            final String message;
+            ApiError(this.status, this.message);
+          }
+
+          class QuizServer {
+            QuizServer({this.preferredPort = 3000});
+            final int preferredPort;
+            int port = 0;
+            HttpServer? _server;
+            String _html = '';
+            Map<String, Section> bank = {};
+            int bankVersion = 0;
+            final Random _rng = Random.secure();
+            final Set<HttpResponse> _clients = {};
+            Timer? _timer, _ping, _beacon;
+            RawDatagramSocket? _udp;
+
+            // ---- game state ----
+            String phase = 'lobby'; // lobby | question | reveal | finished
+            List<String> groups = ['Group A', 'Group B'];
+            int timeSec = 20;
+            final Map<String, Player> players = {};
+            Map<String, num> scores = {};
+            List<Question> queue = [];
+            int idx = -1, total = 0, startedAt = 0, endsAt = 0;
+            Question? q;
+            List<Map<String, dynamic>> answers = [];
+            Map<String, dynamic>? winner;
+
+            // ---- team mode state ----
+            String mode = 'race'; // race (fastest finger) | team (groups discuss, host picks questions)
+            Map<String, int> caps = {}; // group -> max members (0 = no limit)
+            int mainSec = 30, bonusSec = 15, turnPtr = 0, curIdx = -1;
+            num pts = 1;
+            String turnGroup = '';
+            final Set<int> used = {};
+            final Map<String, Map<String, dynamic>> gAns = {};
+            Map<String, dynamic>? awarded;
+            static const palette = ['#d9363e', '#2f6fdd', '#1f9d68', '#c77d0a', '#8a4fe0', '#d6478a', '#0f93a3', '#6b7785'];
+
+            // ---- lifecycle ----
+            Future<void> start() async {
+              _html = await rootBundle.loadString('assets/index.html');
+              await loadBank();
+              for (var p = preferredPort; p < preferredPort + 20; p++) {
+                try {
+                  _server = await HttpServer.bind(InternetAddress.anyIPv4, p);
+                  port = p;
+                  break;
+                } catch (_) {}
+              }
+              if (_server == null) throw StateError('Could not open a network port.');
+              _server!.listen((r) => _handle(r));
+              _ping = Timer.periodic(const Duration(seconds: 15), (_) => _broadcast(': ping\n\n'));
+              await _startBeacon();
+            }
+
+            Future<void> stop() async {
+              _timer?.cancel();
+              _ping?.cancel();
+              _beacon?.cancel();
+              _udp?.close();
+              for (final c in _clients.toList()) {
+                try { await c.close(); } catch (_) {}
+              }
+              _clients.clear();
+              await _server?.close(force: true);
+            }
+
+            List<Question> _toQuestions(List raw) {
+              final qs = <Question>[];
+              for (final x in raw) {
+                if (x is! Map) continue;
+                final opts = (x['options'] as List?)?.map((e) => e.toString()).toList();
+                final ans = x['answer'];
+                if (x['q'] != null && opts != null && opts.length >= 2 && ans is int && ans >= 0 && ans < opts.length) {
+                  qs.add(Question(x['q'].toString(), opts, ans));
+                }
+              }
+              return qs;
+            }
+
+            Future<Directory> _userDir() async {
+              final base = await getApplicationDocumentsDirectory();
+              final d = Directory('${base.path}/quiz_questions');
+              if (!await d.exists()) await d.create(recursive: true);
+              return d;
+            }
+
+            Future<void> loadBank() async {
+              final out = <String, Section>{};
+              try {
+                final index = jsonDecode(await rootBundle.loadString('assets/questions/index.json')) as List;
+                for (final f in index) {
+                  try {
+                    final d = jsonDecode(await rootBundle.loadString('assets/questions/$f')) as Map<String, dynamic>;
+                    final qs = _toQuestions(d['questions'] as List? ?? []);
+                    if (qs.isNotEmpty) out[f.toString()] = Section((d['title'] ?? f).toString(), qs);
+                  } catch (_) {}
+                }
+              } catch (_) {}
+              try {
+                final dir = await _userDir();
+                for (final e in dir.listSync()) {
+                  if (e is! File || !e.path.endsWith('.json')) continue;
+                  try {
+                    final d = jsonDecode(await e.readAsString()) as Map<String, dynamic>;
+                    final qs = _toQuestions(d['questions'] as List? ?? []);
+                    final name = e.uri.pathSegments.last;
+                    if (qs.isNotEmpty) out['mine:$name'] = Section((d['title'] ?? name).toString(), qs);
+                  } catch (_) {}
+                }
+              } catch (_) {}
+              bank = out;
+            }
+
+            // Host uploads a .json or .csv file. It is saved on the phone/laptop and appears in the host panel.
+            Future<int> importQuestions(String fileName, String content) async {
+              final base = fileName.replaceAll(RegExp(r'\.[^.]*$'), '');
+              final safe = base.replaceAll(RegExp(r'[^A-Za-z0-9_\-]+'), '_');
+              var title = base;
+              List<Question> qs;
+              if (fileName.toLowerCase().endsWith('.csv')) {
+                qs = _parseCsv(content);
+              } else {
+                final d = jsonDecode(content);
+                if (d is Map && d['title'] != null) title = d['title'].toString();
+                qs = _toQuestions((d is Map ? d['questions'] : d) as List? ?? []);
+              }
+              if (qs.isEmpty) throw const FormatException('No valid questions found in this file.');
+              final dir = await _userDir();
+              await File('${dir.path}/$safe.json').writeAsString(jsonEncode({
+                'title': title,
+                'questions': qs.map((x) => {'q': x.q, 'options': x.options, 'answer': x.answer}).toList(),
+              }));
+              await loadBank();
+              bankVersion++;
+              _push();
+              return qs.length;
+            }
+
+            // CSV columns: question, option A, option B, ..., correct answer (A-F or 1-6)
+            List<Question> _parseCsv(String text) {
+              final out = <Question>[];
+              for (final r in _csvRows(text)) {
+                if (r.length < 4 || r[0].isEmpty) continue;
+                final ansRaw = r.last.toUpperCase();
+                final opts = r.sublist(1, r.length - 1).where((x) => x.isNotEmpty).toList();
+                int? a;
+                if (ansRaw.length == 1 && ansRaw.codeUnitAt(0) >= 65 && ansRaw.codeUnitAt(0) <= 70) {
+                  a = ansRaw.codeUnitAt(0) - 65;
+                } else {
+                  final n = int.tryParse(ansRaw);
+                  if (n != null) a = n - 1;
+                }
+                if (a == null || opts.length < 2 || a < 0 || a >= opts.length) continue; // also skips a header row
+                out.add(Question(r[0], opts, a));
+              }
+              return out;
+            }
+
+            List<List<String>> _csvRows(String text) {
+              final rows = <List<String>>[];
+              var row = <String>[];
+              final f = StringBuffer();
+              var inQ = false;
+              final s = text.replaceFirst('\uFEFF', '');
+              for (var i = 0; i < s.length; i++) {
+                final c = s[i];
+                if (inQ) {
+                  if (c == '"') {
+                    if (i + 1 < s.length && s[i + 1] == '"') { f.write('"'); i++; } else { inQ = false; }
+                  } else { f.write(c); }
+                } else if (c == '"') {
+                  inQ = true;
+                } else if (c == ',') {
+                  row.add(f.toString().trim());
+                  f.clear();
+                } else if (c == '\n' || c == '\r') {
+                  if (c == '\r' && i + 1 < s.length && s[i + 1] == '\n') i++;
+                  row.add(f.toString().trim());
+                  f.clear();
+                  if (row.any((x) => x.isNotEmpty)) rows.add(row);
+                  row = <String>[];
+                } else { f.write(c); }
+              }
+              row.add(f.toString().trim());
+              if (row.any((x) => x.isNotEmpty)) rows.add(row);
+              return rows;
+            }
+
+            // ---- state -> json (the correct answer is only included after time is up) ----
+            Map<String, dynamic> pub() => {
+                  'now': DateTime.now().millisecondsSinceEpoch,
+                  'phase': phase,
+                  'bankV': bankVersion,
+                  'timeSec': timeSec,
+                  'n': idx + 1,
+                  'total': total,
+                  'endsAt': endsAt,
+                  'groups': List.generate(groups.length, (i) {
+                    final g = groups[i];
+                    return {
+                      'name': g,
+                      'score': scores[g] ?? 0,
+                      'members': players.values.where((p) => p.group == g).length,
+                      'cap': caps[g] ?? 0,
+                      'color': palette[i % palette.length],
+                    };
+                  }),
+                  'players': players.values.map((p) => {'ref': p.ref, 'name': p.name, 'group': p.group, 'score': p.score}).toList(),
+                  'question': (q != null && (phase == 'question' || phase == 'reveal' || phase == 'bonus')) ? {'q': q!.q, 'options': q!.options} : null,
+                  'correct': (q != null && phase == 'reveal') ? q!.answer : null,
+                  'answers': answers,
+                  'winner': winner,
+                  'mode': mode,
+                  'pts': pts,
+                  'mainSec': mainSec,
+                  'bonusSec': bonusSec,
+                  'turn': turnGroup,
+                  'next': groups.isEmpty ? '' : groups[turnPtr % groups.length],
+                  'gstat': mode == 'team' && (phase == 'question' || phase == 'bonus' || phase == 'reveal') ? _gstat() : [],
+                  'board': mode == 'team' && phase != 'lobby' ? List.generate(queue.length, (i) => {'n': i + 1, 'used': used.contains(i)}) : [],
+                  'awarded': phase == 'reveal' ? awarded : null,
+                };
+
+            void _broadcast(String data) {
+              for (final c in _clients.toList()) {
+                try { c.write(data); } catch (_) { _clients.remove(c); }
+              }
+            }
+
+            void _push() => _broadcast('data: ${jsonEncode(pub())}\n\n');
+
+            void _endQuestion() {
+              _timer?.cancel();
+              if (phase != 'question') return;
+              phase = 'reveal';
+              _push();
+            }
+
+            void _nextQuestion() {
+              idx++;
+              if (idx >= queue.length) {
+                phase = 'finished';
+                q = null;
+                endsAt = 0;
+                _push();
+                return;
+              }
+              q = queue[idx];
+              answers = [];
+              winner = null;
+              phase = 'question';
+              startedAt = DateTime.now().millisecondsSinceEpoch;
+              endsAt = startedAt + timeSec * 1000;
+              _timer?.cancel();
+              _timer = Timer(Duration(milliseconds: timeSec * 1000 + 150), _endQuestion);
+              _push();
+            }
+
+            // ---- team mode ----
+            List<Map<String, dynamic>> _gstat() => groups.map((g) {
+                  final a = gAns[g];
+                  return <String, dynamic>{
+                    'name': g,
+                    'answered': a != null,
+                    'by': a?['name'],
+                    'correct': a?['correct'],
+                    'choice': phase == 'reveal' ? a?['choice'] : null,
+                  };
+                }).toList();
+
+            void _award(Player p, num points, String kind) {
+              p.score += points;
+              scores[p.group] = (scores[p.group] ?? 0) + points;
+              awarded = {'group': p.group, 'name': p.name, 'points': points, 'kind': kind};
+            }
+
+            // Host picks a question number. The group in turn gets the first chance.
+            void _pickQuestion(int i, String? g) {
+              if (phase != 'board') throw ApiError(409, 'Finish the current question first.');
+              if (i < 0 || i >= queue.length || used.contains(i)) throw ApiError(409, 'Pick a question number that is still free.');
+              used.add(i);
+              curIdx = i;
+              idx = i;
+              q = queue[i];
+              gAns.clear();
+              awarded = null;
+              turnGroup = (g != null && groups.contains(g)) ? g : groups[turnPtr % groups.length];
+              turnPtr = groups.indexOf(turnGroup) + 1;
+              phase = 'question';
+              startedAt = DateTime.now().millisecondsSinceEpoch;
+              endsAt = startedAt + mainSec * 1000;
+              _timer?.cancel();
+              _timer = Timer(Duration(milliseconds: mainSec * 1000 + 150), _startBonus);
+              _push();
+            }
+
+            // The group in turn missed it (wrong or no answer): the other groups may answer for half points.
+            void _startBonus() {
+              _timer?.cancel();
+              if (phase != 'question') return;
+              final others = groups.where((x) => x != turnGroup && players.values.any((p) => p.group == x));
+              if (others.isEmpty) {
+                _teamReveal();
+                return;
+              }
+              phase = 'bonus';
+              startedAt = DateTime.now().millisecondsSinceEpoch;
+              endsAt = startedAt + bonusSec * 1000;
+              _timer = Timer(Duration(milliseconds: bonusSec * 1000 + 150), _teamReveal);
+              _push();
+            }
+
+            void _teamReveal() {
+              _timer?.cancel();
+              if (phase != 'question' && phase != 'bonus') return;
+              phase = 'reveal';
+              endsAt = 0;
+              _push();
+            }
+
+            // One answer per group: the first member to lock in decides it, and earns the individual points.
+            Map<String, dynamic> _teamAnswer(Player p, dynamic choice) {
+              if ((phase != 'question' && phase != 'bonus') || q == null) throw ApiError(409, 'This question is closed.');
+              if (choice is! int || choice < 0 || choice >= q!.options.length) throw ApiError(400, 'Pick one of the options.');
+              final g = p.group;
+              if (phase == 'question' && g != turnGroup) throw ApiError(409, '$turnGroup is answering. Wait for the bonus round.');
+              if (phase == 'bonus' && g == turnGroup) throw ApiError(409, 'Your group already had its turn.');
+              final by = gAns[g]?['name'];
+              if (by != null) throw ApiError(409, '$by already locked in the answer for your group.');
+              final correct = choice == q!.answer;
+              gAns[g] = {'ref': p.ref, 'name': p.name, 'choice': choice, 'correct': correct, 'ms': DateTime.now().millisecondsSinceEpoch - startedAt};
+              if (phase == 'question') {
+                if (correct) {
+                  _award(p, pts, 'main');
+                  _teamReveal();
+                } else {
+                  _startBonus();
+                }
+              } else if (correct) {
+                _award(p, pts / 2, 'bonus');
+                _teamReveal();
+              } else if (groups.where((x) => x != turnGroup && players.values.any((m) => m.group == x)).every((x) => gAns.containsKey(x))) {
+                _teamReveal();
+              } else {
+                _push();
+              }
+              return {'correct': correct};
+            }
+
+            // ---- network helpers ----
+            Future<List<String>> lanUrls() async {
+              final out = <String>[];
+              try {
+                for (final i in await NetworkInterface.list(type: InternetAddressType.IPv4, includeLoopback: false)) {
+                  for (final a in i.addresses) { out.add('http://${a.address}:$port'); }
+                }
+              } catch (_) {}
+              return out;
+            }
+
+            // Only requests coming from this phone itself count as the host.
+            Future<bool> _isHost(HttpRequest req) async {
+              final addr = req.connectionInfo?.remoteAddress;
+              if (addr == null) return false;
+              if (addr.isLoopback) return true;
+              try {
+                for (final i in await NetworkInterface.list()) {
+                  for (final a in i.addresses) { if (a.address == addr.address) return true; }
+                }
+              } catch (_) {}
+              return false;
+            }
+
+            // Tell other phones on the Wi-Fi that a quiz is available (UDP broadcast every 2 s).
+            Future<void> _startBeacon() async {
+              try {
+                _udp = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+                _udp!.broadcastEnabled = true;
+                _beacon = Timer.periodic(const Duration(seconds: 2), (_) => _beaconOnce());
+              } catch (_) {}
+            }
+
+            Future<void> _beaconOnce() async {
+              final s = _udp;
+              if (s == null) return;
+              final msg = utf8.encode('QUIZHOST|$port|Quiz host');
+              final targets = <String>{'255.255.255.255'};
+              for (final u in await lanUrls()) {
+                final ip = Uri.parse(u).host.split('.');
+                if (ip.length == 4) targets.add('${ip[0]}.${ip[1]}.${ip[2]}.255');
+              }
+              for (final t in targets) {
+                try { s.send(msg, InternetAddress(t), discoveryPort); } catch (_) {}
+              }
+            }
+
+            String _hex(int n) => List.generate(n, (_) => _rng.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+
+            Future<void> _json(HttpResponse res, int code, Object? d) async {
+              res.statusCode = code;
+              res.headers.contentType = ContentType.json;
+              res.write(jsonEncode(d));
+              await res.close();
+            }
+
+            // ---- request handling ----
+            Future<void> _handle(HttpRequest req) async {
+              final res = req.response;
+              final url = req.uri.path;
+              try {
+                if (req.method == 'GET' && ['/', '/host', '/board'].contains(url)) {
+                  res.headers.contentType = ContentType.html;
+                  res.write(_html);
+                  await res.close();
+                  return;
+                }
+                if (req.method == 'GET' && url == '/api/info') {
+                  final host = await _isHost(req);
+                  await _json(res, 200, {
+                    'isHost': host,
+                    'urls': await lanUrls(),
+                    'bank': host ? bank.entries.map((e) => {'file': e.key, 'title': e.value.title, 'count': e.value.questions.length}).toList() : [],
+                  });
+                  return;
+                }
+                if (req.method == 'GET' && url == '/api/events') {
+                  res.headers.set('Content-Type', 'text/event-stream');
+                  res.headers.set('Cache-Control', 'no-cache');
+                  res.bufferOutput = false;
+                  res.write('data: ${jsonEncode(pub())}\n\n');
+                  _clients.add(res);
+                  res.done.catchError((_) {}).whenComplete(() => _clients.remove(res));
+                  return;
+                }
+                if (req.method != 'POST') {
+                  await _json(res, 404, {'error': 'Not found'});
+                  return;
+                }
+                final raw = await utf8.decoder.bind(req).join();
+                Map<String, dynamic> b = {};
+                if (raw.isNotEmpty) {
+                  try { b = jsonDecode(raw) as Map<String, dynamic>; } catch (_) { throw ApiError(400, 'Bad request.'); }
+                }
+                if (url.startsWith('/api/host/') && !await _isHost(req)) throw ApiError(403, 'Only the host device can do this.');
+
+                switch (url) {
+                  case '/api/join':
+                    {
+                      var name = (b['name'] ?? '').toString().trim();
+                      if (name.length > 20) name = name.substring(0, 20);
+                      if (name.isEmpty) throw ApiError(400, 'Enter your name.');
+                      if (players.values.any((p) => p.name.toLowerCase() == name.toLowerCase())) {
+                        throw ApiError(409, 'That name is taken. Pick another.');
+                      }
+                      final g = b['group'];
+                      final group = (g is String && groups.contains(g)) ? g : groups.first;
+                      final cap = caps[group] ?? 0;
+                      if (cap > 0 && players.values.where((x) => x.group == group).length >= cap) {
+                        throw ApiError(409, 'That group is full. Pick another group.');
+                      }
+                      final id = _hex(8), ref = _hex(3);
+                      players[id] = Player(id, ref, name, group);
+                      _push();
+                      await _json(res, 200, {'id': id, 'ref': ref});
+                      return;
+                    }
+                  case '/api/answer':
+                    {
+                      final p = players[b['id']];
+                      if (p == null) throw ApiError(404, 'Join the game first.');
+                      if (mode == 'team') {
+                        await _json(res, 200, _teamAnswer(p, b['choice']));
+                        return;
+                      }
+                      if (phase != 'question' || q == null) throw ApiError(409, 'This question is closed.');
+                      if (answers.any((a) => a['ref'] == p.ref)) throw ApiError(409, 'You already answered.');
+                      final choice = b['choice'];
+                      final correct = choice is int && choice == q!.answer;
+                      answers.add({'ref': p.ref, 'name': p.name, 'group': p.group, 'correct': correct, 'ms': DateTime.now().millisecondsSinceEpoch - startedAt});
+                      if (correct && winner == null) {
+                        winner = {'ref': p.ref, 'name': p.name, 'group': p.group};
+                        p.score++;
+                        scores[p.group] = (scores[p.group] ?? 0) + 1;
+                      }
+                      if (answers.length >= players.length) { _endQuestion(); } else { _push(); }
+                      await _json(res, 200, {'correct': correct});
+                      return;
+                    }
+                  case '/api/host/config':
+                    {
+                      if (phase != 'lobby') throw ApiError(409, 'Settings can only change in the lobby.');
+                      final names = <String>[];
+                      final newCaps = <String, int>{};
+                      for (final item in (b['groups'] as List? ?? [])) {
+                        var name = item.toString().trim();
+                        var cap = 0;
+                        final m = RegExp(r'^(.*?)\s*:\s*(\d+)$').firstMatch(name);
+                        if (m != null) {
+                          name = m.group(1)!.trim();
+                          cap = int.parse(m.group(2)!);
+                        }
+                        if (name.length > 20) name = name.substring(0, 20);
+                        if (name.isEmpty || names.contains(name)) continue;
+                        names.add(name);
+                        newCaps[name] = cap;
+                        if (names.length >= 8) break;
+                      }
+                      if (names.isEmpty) throw ApiError(400, 'Add at least one group.');
+                      groups = names;
+                      caps = newCaps;
+                      scores = {};
+                      mode = b['mode'] == 'team' ? 'team' : 'race';
+                      timeSec = min(120, max(5, int.tryParse('${b['timeSec']}') ?? 20));
+                      mainSec = min(300, max(5, int.tryParse('${b['mainSec']}') ?? 30));
+                      bonusSec = min(300, max(5, int.tryParse('${b['bonusSec']}') ?? 15));
+                      pts = min(100, max(1, int.tryParse('${b['pts']}') ?? 1));
+                      for (final p in players.values) {
+                        p.score = 0;
+                        if (!groups.contains(p.group)) p.group = groups.first;
+                      }
+                      _push();
+                      await _json(res, 200, {});
+                      return;
+                    }
+                  case '/api/host/start':
+                    {
+                      if (phase != 'lobby') throw ApiError(409, 'A game is already running.');
+                      final pool = <Question>[];
+                      for (final c in (b['cats'] as List? ?? [])) {
+                        final s = bank[c.toString()];
+                        if (s != null) pool.addAll(s.questions);
+                      }
+                      if (pool.isEmpty) throw ApiError(400, 'Pick at least one question section.');
+                      pool.shuffle(Random());
+                      final n = min(pool.length, max(1, int.tryParse('${b['count']}') ?? pool.length));
+                      queue = pool.take(n).toList();
+                      total = n;
+                      idx = -1;
+                      scores = {};
+                      for (final p in players.values) { p.score = 0; }
+                      if (mode == 'team') {
+                        used.clear();
+                        turnPtr = 0;
+                        turnGroup = '';
+                        gAns.clear();
+                        awarded = null;
+                        q = null;
+                        phase = 'board';
+                        _push();
+                      } else {
+                        _nextQuestion();
+                      }
+                      await _json(res, 200, {});
+                      return;
+                    }
+                  case '/api/host/skip':
+                    if (mode == 'team') { _teamReveal(); } else { _endQuestion(); }
+                    await _json(res, 200, {});
+                    return;
+                  case '/api/host/next':
+                    if (mode == 'team') {
+                      if (phase == 'reveal') {
+                        q = null;
+                        idx = -1;
+                        phase = used.length >= queue.length ? 'finished' : 'board';
+                        _push();
+                      }
+                    } else if (phase == 'reveal') {
+                      _nextQuestion();
+                    }
+                    await _json(res, 200, {});
+                    return;
+                  case '/api/host/pick':
+                    if (mode != 'team') throw ApiError(409, 'This is only for team mode.');
+                    _pickQuestion((int.tryParse('${b['n']}') ?? 0) - 1, b['group']?.toString());
+                    await _json(res, 200, {});
+                    return;
+                  case '/api/host/pass':
+                    if (mode == 'team') _startBonus();
+                    await _json(res, 200, {});
+                    return;
+                  case '/api/host/finish':
+                    if (mode == 'team' && phase != 'lobby') {
+                      _timer?.cancel();
+                      q = null;
+                      idx = -1;
+                      phase = 'finished';
+                      _push();
+                    }
+                    await _json(res, 200, {});
+                    return;
+                  case '/api/host/peek': // only the host device can see the answer
+                    if (q == null) throw ApiError(409, 'No question is open.');
+                    await _json(res, 200, {'n': idx + 1, 'answer': q!.answer, 'options': q!.options});
+                    return;
+                  case '/api/host/reset':
+                    _timer?.cancel();
+                    phase = 'lobby';
+                    queue = [];
+                    idx = -1;
+                    total = 0;
+                    q = null;
+                    endsAt = 0;
+                    answers = [];
+                    winner = null;
+                    scores = {};
+                    used.clear();
+                    curIdx = -1;
+                    turnPtr = 0;
+                    turnGroup = '';
+                    gAns.clear();
+                    awarded = null;
+                    for (final p in players.values) { p.score = 0; }
+                    _push();
+                    await _json(res, 200, {});
+                    return;
+                  case '/api/host/reload':
+                    await loadBank();
+                    await _json(res, 200, {});
+                    return;
+                  default:
+                    await _json(res, 404, {'error': 'Not found'});
+                    return;
+                }
+              } on ApiError catch (e) {
+                await _json(res, e.status, {'error': e.message});
+              } catch (_) {
+                try { await _json(res, 400, {'error': 'Bad request.'}); } catch (_) {}
+              }
+            }
+          }
+          QUIZ_EOF_7F3A
+      - name: Write assets/index.html
+        run: |
+          mkdir -p quiz/assets
+          cat > quiz/assets/index.html <<'QUIZ_EOF_7F3A'
+          <!DOCTYPE html>
+          <html lang="en">
+          <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>Quiz night</title>
+          <style>
+            :root { --bg:#10192e; --panel:#1a2745; --ink:#f3efe0; --muted:#9fabc9; --gold:#f5a524; --good:#5fe3a1; --bad:#ff7b7b; --line:#2d3f6d;
+              font-family:"Trebuchet MS","Segoe UI",sans-serif; }
+            * { box-sizing:border-box; }
+            body { margin:0; background:var(--bg); color:var(--ink); }
+            #app { max-width:1100px; margin:0 auto; padding:20px 18px 60px; }
+            header { display:flex; justify-content:space-between; align-items:baseline; margin-bottom:16px; }
+            h1 { margin:0; font-size:1.9rem; } h2 { margin:0 0 12px; font-size:1.1rem; }
+            small, .sub { color:var(--muted); } .sub { margin:0 0 10px; }
+            .panel { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:18px; margin-bottom:16px; }
+            .cols { display:grid; grid-template-columns:1.5fr 1fr; gap:16px; align-items:start; }
+            @media (max-width:760px) { .cols { grid-template-columns:1fr; } }
+            input, select { width:100%; padding:11px 12px; margin:0 0 12px; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:var(--ink); font:inherit; }
+            label { display:block; color:var(--muted); font-size:.9rem; margin-bottom:4px; }
+            .check { display:flex; gap:10px; align-items:center; color:var(--ink); font-size:1rem; margin:0 0 8px; }
+            .check input { width:auto; margin:0; }
+            button { font:inherit; cursor:pointer; }
+            .btn { background:var(--gold); color:#10192e; border:0; padding:11px 18px; border-radius:8px; font-weight:700; margin:0 8px 8px 0; }
+            .btn.alt { background:transparent; color:var(--ink); border:1px solid var(--line); }
+            .opt { display:block; width:100%; text-align:left; background:var(--bg); color:var(--ink); border:1px solid var(--line); border-radius:8px; padding:14px; margin-bottom:10px; font-size:1.05rem; }
+            .opt:hover:not(:disabled) { border-color:var(--gold); }
+            .opt.pick { border-color:var(--gold); background:#26396a; }
+            .opt.right { border-color:var(--good); background:#164538; }
+            .opt.wrong { border-color:var(--bad); background:#4a2330; }
+            .meta { display:flex; justify-content:space-between; color:var(--muted); margin-bottom:8px; }
+            .timer { color:var(--gold); font-weight:700; font-size:1.2rem; }
+            .q { font-size:1.4rem; margin:0 0 16px; }
+            .banner { padding:12px 14px; border-radius:8px; background:#26396a; margin:0 0 14px; }
+            .banner.good { background:#164538; } .banner.bad { background:#4a2330; }
+            .gband { display:flex; justify-content:space-between; align-items:baseline; padding:12px 16px; border-radius:10px; color:#fff; font-weight:800; font-size:1.25rem; margin-bottom:14px; }
+            .gband small { color:#fff; opacity:.85; font-weight:600; font-size:.95rem; }
+            .dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px; }
+            .chips { display:flex; flex-wrap:wrap; gap:8px; margin-top:14px; }
+            .chip { border:2px solid var(--line); border-radius:999px; padding:6px 12px; font-size:.9rem; }
+            .tiles { display:grid; grid-template-columns:repeat(auto-fill,minmax(56px,1fr)); gap:8px; margin:12px 0 16px; }
+            .tile { padding:14px 0; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:var(--ink); font-weight:800; font-size:1.05rem; }
+            .tile:disabled { opacity:.3; cursor:default; } .tile:hover:not(:disabled) { border-color:var(--gold); }
+            .rost { margin:0 0 10px; }
+            .grp { margin-bottom:14px; } .gl { display:flex; justify-content:space-between; margin-bottom:4px; font-weight:700; }
+            .bar { height:10px; background:var(--bg); border-radius:5px; overflow:hidden; } .bar i { display:block; height:100%; background:var(--gold); transition:width .4s; }
+            ol.feed { list-style:none; margin:0; padding:0; }
+            ol.feed li { display:flex; justify-content:space-between; padding:8px 0; border-bottom:1px solid var(--line); }
+            .err { color:var(--bad); min-height:1.2em; margin:0 0 8px; }
+            .url { font-size:1.4rem; font-weight:700; color:var(--gold); word-break:break-all; margin:0 0 6px; }
+            .big { font-size:2.6rem; font-weight:800; color:var(--gold); margin:0 0 8px; }
+            body.board #app { max-width:1500px; } body.board h1 { font-size:2.6rem; }
+            body.board .q { font-size:2.4rem; } body.board .opt { font-size:1.6rem; padding:20px; }
+            body.board .gl { font-size:1.5rem; } body.board .bar { height:16px; } body.board .url { font-size:2.4rem; }
+            body.board .banner, body.board .chip { font-size:1.3rem; }
+            :focus-visible { outline:2px solid var(--gold); outline-offset:2px; }
+          </style>
+          </head>
+          <body>
+          <div id="app">
+            <header><h1>Quiz night</h1><small id="conn">Connecting…</small></header>
+            <div id="hostPanel"></div>
+            <div id="hostRoster"></div>
+            <div class="cols"><div id="main"></div><div class="panel" id="side"></div></div>
+          </div>
+
+          <script>
+          const view = location.pathname === "/host" ? "host" : location.pathname === "/board" ? "board" : "play";
+          if (view === "board") document.body.classList.add("board");
+          const $ = (id) => document.getElementById(id);
+          const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+          const fmt = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
+          const letters = "ABCDEF";
+          let S = null, info = null, skew = 0, me = JSON.parse(localStorage.getItem("quizMe") || "null");
+          const picked = new Set(), known = new Set(), pickMap = {};
+          let bankV = null, peek = null, peekN = -1, cntVal = "";
+
+          const api = async (path, body) => {
+            const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+            const d = await r.json().catch(() => ({}));
+            if (!r.ok) throw new Error(d.error || "Something went wrong.");
+            return d;
+          };
+          // Only touch the DOM when the markup changed, so typing in inputs is never interrupted.
+          const paint = (el, html) => { if (el._h !== html) { el._h = html; el.innerHTML = html; } };
+          const act = (path, body) => api(path, body).catch((e) => alert(e.message));
+          const gcol = (name) => ((S.groups.find((g) => g.name === name) || {}).color) || "#6b7785";
+          const myPlayer = () => (me ? S.players.find((p) => p.ref === me.ref) : null);
+
+          // ---------- shared pieces ----------
+          function standings() {
+            const max = Math.max(1, ...S.groups.map((g) => g.score));
+            const groups = [...S.groups].sort((a, b) => b.score - a.score).map((g) => `
+              <div class="grp"><div class="gl"><span><i class="dot" style="background:${g.color}"></i>${esc(g.name)} <small>${g.members}${g.cap ? "/" + g.cap : ""} players</small></span><b>${fmt(g.score)}</b></div>
+              <div class="bar"><i style="width:${(g.score / max) * 100}%;background:${g.color}"></i></div></div>`).join("");
+            const top = [...S.players].filter((p) => p.score > 0).sort((a, b) => b.score - a.score).slice(0, 8);
+            return `<h2>Groups</h2>${groups}` + (top.length ? `<h2>Top players</h2><ol class="feed">${top.map((p) => `<li><span><i class="dot" style="background:${gcol(p.group)}"></i>${esc(p.name)} <small>${esc(p.group)}</small></span><b>${fmt(p.score)}</b></li>`).join("")}</ol>` : "");
+          }
+          function roster() {
+            return S.groups.map((g) => `<div class="rost"><b style="color:${g.color}">${esc(g.name)}</b> <small>${g.members}${g.cap ? "/" + g.cap : ""}</small><br>${S.players.filter((p) => p.group === g.name).map((p) => esc(p.name)).join(", ") || '<span class="sub">no one yet</span>'}</div>`).join("");
+          }
+          function finalHTML() {
+            const g = [...S.groups].sort((a, b) => b.score - a.score), tie = g.length > 1 && g[0].score === g[1].score;
+            const top = [...S.players].filter((p) => p.score > 0).sort((a, b) => b.score - a.score).slice(0, 5);
+            return `<div class="panel"><h2>Final result</h2><p class="big">${tie ? "It's a tie" : esc(g[0].name) + " wins"}</p>
+              <p class="sub">${g.map((x) => `${esc(x.name)}: ${fmt(x.score)}`).join(" &nbsp;|&nbsp; ")}</p>
+              ${top.length ? `<h2>Best individuals</h2><ol class="feed">${top.map((p) => `<li><span>${esc(p.name)} <small>${esc(p.group)}</small></span><b>${fmt(p.score)}</b></li>`).join("")}</ol>` : ""}</div>`;
+          }
+
+          // ---------- fastest-finger mode ----------
+          function feed() {
+            const c = S.answers.filter((a) => a.correct);
+            return c.length
+              ? `<h2>Answered correctly</h2><ol class="feed">${c.map((a, i) => `<li><span>${i + 1}. ${esc(a.name)} <small>${esc(a.group)}</small></span><span>${(a.ms / 1000).toFixed(1)}s</span></li>`).join("")}</ol>`
+              : `<p class="sub">Nobody has it right yet.</p>`;
+          }
+          const winnerLine = () => S.winner
+            ? `<div class="banner good"><b>${esc(S.winner.name)}</b> (${esc(S.winner.group)}) was first and wins the point.</div>`
+            : `<div class="banner bad">Nobody got this one right.</div>`;
+          function raceQuestionHTML(interactive) {
+            const q = S.question, rev = S.phase === "reveal", mine = me && S.answers.find((a) => a.ref === me.ref), pick = pickMap[S.n];
+            const opts = q.options.map((t, i) => {
+              const cls = rev ? (i === S.correct ? "right" : i === pick ? "wrong" : "") : i === pick ? "pick" : "";
+              return `<button class="opt ${cls}" ${!interactive || rev || mine ? "disabled" : ""} onclick="answer(${i})">${esc(t)}</button>`;
+            }).join("");
+            const head = `<div class="meta"><span>Question ${S.n} of ${S.total}</span><span class="timer"></span></div><h2 class="q">${esc(q.q)}</h2>`;
+            let extra = "";
+            if (rev) extra = winnerLine() + feed();
+            else if (!interactive) extra = `<p class="sub">${S.answers.length} of ${S.players.length} players have answered.</p>`;
+            else if (mine) extra = `<div class="banner ${mine.correct ? "good" : "bad"}">${mine.correct ? "Correct." : "Not this time."} Waiting for the others.</div>` + feed();
+            return `<div class="panel">${head}${opts}${extra}</div>`;
+          }
+          function answer(i) {
+            pickMap[S.n] = i; render();
+            api("/api/answer", { id: me.id, choice: i }).catch((e) => { delete pickMap[S.n]; render(); alert(e.message); });
+          }
+
+          // ---------- team mode ----------
+          function canAnswer() {
+            const p = myPlayer(); if (!p) return false;
+            const st = S.gstat.find((x) => x.name === p.group);
+            if (!st || st.answered) return false;
+            return S.phase === "question" ? p.group === S.turn : S.phase === "bonus" ? p.group !== S.turn : false;
+          }
+          function teamStatus() {
+            if (S.phase === "question") return `<div class="banner" style="border-left:6px solid ${gcol(S.turn)}"><b>${esc(S.turn)}</b> is answering for ${fmt(S.pts)} point${S.pts === 1 ? "" : "s"}.</div>`;
+            if (S.phase === "bonus") return `<div class="banner"><b>Bonus round.</b> The other groups can answer for half points (${fmt(S.pts / 2)}). The first correct group wins them.</div>`;
+            const a = S.awarded;
+            return a
+              ? `<div class="banner good"><b>${esc(a.name)}</b> (${esc(a.group)}) ${a.kind === "bonus" ? "wins the bonus" : "answered correctly"} and earns ${fmt(a.points)} point${a.points === 1 ? "" : "s"}.</div>`
+              : `<div class="banner bad">Nobody got it right.</div>`;
+          }
+          function chips() {
+            return `<div class="chips">${S.gstat.map((g) => {
+              let t;
+              if (g.answered) t = g.correct ? "answered correctly" : "answered wrongly";
+              else if (S.phase === "question") t = g.name === S.turn ? "discussing…" : "waiting";
+              else if (S.phase === "bonus") t = g.name === S.turn ? "no answer" : "can answer";
+              else t = "no answer";
+              const by = g.answered ? ` (${esc(g.by)})` : "";
+              const ch = S.phase === "reveal" && g.answered ? `, chose ${letters[g.choice]}` : "";
+              return `<span class="chip" style="border-color:${gcol(g.name)}"><b>${esc(g.name)}</b>: ${t}${by}${ch}</span>`;
+            }).join("")}</div>`;
+          }
+          function waitNote(st) {
+            if (st && st.answered) return `Your group's answer is locked in (by ${esc(st.by)}).`;
+            if (S.phase === "question") return `${esc(S.turn)} is answering. If they miss, the bonus round opens for you.`;
+            return "Your group had its turn. The other groups are answering the bonus now.";
+          }
+          function teamQuestionHTML(interactive) {
+            const q = S.question, rev = S.phase === "reveal", can = interactive && canAnswer(), pick = pickMap[S.n];
+            const p = myPlayer(), st = p && S.gstat.find((g) => g.name === p.group);
+            const opts = q.options.map((t, i) => {
+              const cls = rev ? (i === S.correct ? "right" : interactive && st && st.choice === i ? "wrong" : "") : i === pick ? "pick" : "";
+              return `<button class="opt ${cls}" ${can ? "" : "disabled"} onclick="choose(${i})">${letters[i]}. ${esc(t)}</button>`;
+            }).join("");
+            let action = "";
+            if (can) action = pick !== undefined
+              ? `<button class="btn" onclick="lock()">Lock in answer for ${esc(p.group)}</button>`
+              : `<p class="sub">Discuss with your group, tap an option, then lock it in. The first lock-in is your group's answer.</p>`;
+            else if (interactive && (S.phase === "question" || S.phase === "bonus")) action = `<p class="sub">${waitNote(st)}</p>`;
+            const head = `<div class="meta"><span>Question ${S.n}</span><span class="timer"></span></div><h2 class="q">${esc(q.q)}</h2>`;
+            return `<div class="panel">${head}${opts}${action}${teamStatus()}${chips()}</div>`;
+          }
+          function choose(i) { if (!canAnswer()) return; pickMap[S.n] = i; render(); }
+          function lock() {
+            const i = pickMap[S.n]; if (i === undefined) return;
+            api("/api/answer", { id: me.id, choice: i }).then(render).catch((e) => { delete pickMap[S.n]; render(); alert(e.message); });
+          }
+
+          // ---------- player ----------
+          function playerHTML() {
+            if (!me) return `<div class="panel"><h2>${view === "host" ? "Play on this device too (optional)" : "Join the game"}</h2>
+              <label for="nm">Your name</label><input id="nm" maxlength="20" autocomplete="off">
+              <label for="gp">Your group</label><select id="gp">${S.groups.map((g) => {
+                const full = g.cap && g.members >= g.cap;
+                return `<option value="${esc(g.name)}" ${full ? "disabled" : ""}>${esc(g.name)}${g.cap ? ` (${g.members}/${g.cap})` : ""}${full ? " full" : ""}</option>`;
+              }).join("")}</select>
+              <p class="err" id="err"></p><button class="btn" onclick="join()">Join</button></div>`;
+            const mp = myPlayer();
+            const band = `<div class="gband" style="background:${gcol(mp.group)}"><span>${esc(mp.group)}</span><small>${esc(me.name)}</small></div>`;
+            if (S.phase === "lobby") return band + `<div class="panel"><h2>You're in</h2><p class="sub">Waiting for the host to start. Your group so far:</p>${S.players.filter((p) => p.group === mp.group).map((p) => esc(p.name)).join(", ")}</div>`;
+            if (S.phase === "finished") return band + finalHTML();
+            if (S.mode === "team") {
+              if (S.phase === "board") return band + `<div class="panel"><h2>Waiting for the host to choose a question…</h2><p class="sub">Next group in turn: <b style="color:${gcol(S.next)}">${esc(S.next)}</b></p></div>`;
+              return band + teamQuestionHTML(true);
+            }
+            return band + raceQuestionHTML(true);
+          }
+          async function join() {
+            try {
+              const name = $("nm").value.trim(), d = await api("/api/join", { name, group: $("gp").value });
+              me = { id: d.id, ref: d.ref, name }; localStorage.setItem("quizMe", JSON.stringify(me)); render();
+            } catch (e) { $("err").textContent = e.message; }
+          }
+
+          // ---------- big screen ----------
+          function boardHTML() {
+            if (S.phase === "lobby") {
+              const urls = info && info.urls.length ? info.urls : [location.origin];
+              return `<div class="panel"><h2>Join on this Wi-Fi</h2>${urls.map((u) => `<p class="url">${esc(u)}</p>`).join("")}
+                <p class="sub">Open the address in a browser, enter your name and pick your group.</p></div><div class="panel"><h2>Groups</h2>${roster()}</div>`;
+            }
+            if (S.phase === "finished") return finalHTML();
+            if (S.mode === "team") {
+              return S.phase === "board"
+                ? `<div class="panel"><h2>The host is choosing the next question…</h2><p class="sub">${S.board.filter((t) => t.used).length} of ${S.board.length} questions used. Next group in turn: <b style="color:${gcol(S.next)}">${esc(S.next)}</b></p></div>`
+                : teamQuestionHTML(false);
+            }
+            return raceQuestionHTML(false);
+          }
+
+          // ---------- host ----------
+          const finishedPanel = () => `<div class="panel"><h2>Quiz finished</h2><button class="btn" onclick="act('/api/host/reset')">Back to lobby (keep players)</button></div>`;
+          function lobbyHost() {
+            const urls = info.urls.map((u) => `<p class="url">${esc(u)}</p>`).join("") || '<p class="sub">No Wi-Fi address found. Connect this device to the Wi-Fi or hotspot first.</p>';
+            const gn = S.groups.map((g) => g.name + (g.cap ? ":" + g.cap : "")).join(", "), team = S.mode === "team";
+            return `<div class="panel"><h2>Host controls</h2><p class="sub">Players join at:</p>${urls}
+              <label for="md">Game style</label>
+              <select id="md" onchange="saveCfg()"><option value="race" ${team ? "" : "selected"}>Fastest finger: everyone races</option><option value="team" ${team ? "selected" : ""}>Team mode: groups discuss, host picks questions</option></select>
+              <label for="gn">Groups and sizes, like Group A:4, Group B:4 (leave off the number for no limit)</label>
+              <input id="gn" value="${esc(gn)}" onchange="saveCfg()">
+              ${team
+                ? `<label for="ms">Seconds for the group's turn</label><input id="ms" type="number" min="5" value="${S.mainSec}" onchange="saveCfg()">
+                   <label for="bs">Seconds for the bonus round</label><input id="bs" type="number" min="5" value="${S.bonusSec}" onchange="saveCfg()">
+                   <label for="pt">Points per question (the bonus is half)</label><input id="pt" type="number" min="1" value="${fmt(S.pts)}" onchange="saveCfg()">`
+                : `<label for="ts">Seconds per question</label><input id="ts" type="number" min="5" max="120" value="${S.timeSec}" onchange="saveCfg()">`}
+              <h2>Choose question sections</h2>
+              ${info.bank.length ? info.bank.map((b) => `<label class="check"><input type="checkbox" ${picked.has(b.file) ? "checked" : ""} onchange="togglePick('${esc(b.file)}')"> ${esc(b.title)} <small>${b.count} questions</small></label>`).join("") : '<p class="sub">No questions yet. Tap Import questions in the app.</p>'}
+              <label for="cnt">${team ? "How many questions on the board?" : "How many questions in total?"} (leave empty to use all selected)</label>
+              <input id="cnt" type="number" min="1" value="${esc(cntVal)}" oninput="cntVal=this.value">
+              <button class="btn" onclick="startGame()">Start quiz</button><button class="btn alt" onclick="reloadBank()">Reload question files</button></div>`;
+          }
+          function teamHost() {
+            const pk = peek && peek.n === S.n ? `<div class="banner">Answer: <b>${letters[peek.answer]}. ${esc(peek.options[peek.answer])}</b> <small>(shown only on this host screen)</small></div>` : "";
+            if (S.phase === "board") {
+              const tiles = S.board.map((t) => `<button class="tile" ${t.used ? "disabled" : ""} onclick="pickQ(${t.n})">${t.n}</button>`).join("");
+              return `<div class="panel"><h2>Choose a question number</h2>
+                <label for="tg">Group in turn</label><select id="tg">${S.groups.map((g) => `<option ${g.name === S.next ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select>
+                <div class="tiles">${tiles}</div><button class="btn alt" onclick="act('/api/host/finish')">Finish quiz</button></div>`;
+            }
+            if (S.phase === "question") return `<div class="panel"><h2>Question ${S.n}: ${esc(S.turn)} is answering</h2><p>Time left: <span class="timer"></span></p>${pk}
+              <p class="sub">Read the question aloud. It is also on every screen.</p>
+              <button class="btn" onclick="act('/api/host/pass')">Pass to other groups now</button><button class="btn alt" onclick="act('/api/host/skip')">End question</button></div>`;
+            if (S.phase === "bonus") return `<div class="panel"><h2>Question ${S.n}: bonus round</h2><p>Time left: <span class="timer"></span></p>${pk}
+              <button class="btn alt" onclick="act('/api/host/skip')">End question</button></div>`;
+            if (S.phase === "reveal") return `<div class="panel"><h2>Question ${S.n} is closed</h2>${pk}
+              <button class="btn" onclick="act('/api/host/next')">${S.board.every((t) => t.used) ? "Show final result" : "Choose next question"}</button></div>`;
+            return finishedPanel();
+          }
+          function raceHost() {
+            if (S.phase === "question") return `<div class="panel"><h2>Question ${S.n} of ${S.total}</h2><p class="sub">${S.answers.length} of ${S.players.length} answered.</p>
+              <button class="btn" onclick="act('/api/host/skip')">End question now</button></div>`;
+            if (S.phase === "reveal") return `<div class="panel"><h2>Question ${S.n} of ${S.total} is closed</h2>
+              <button class="btn" onclick="act('/api/host/next')">${S.n >= S.total ? "Show final result" : "Next question"}</button></div>`;
+            return finishedPanel();
+          }
+          function hostHTML() {
+            if (!info) return "";
+            if (!info.isHost) return `<div class="panel"><h2>Host panel</h2><p class="sub">The host panel only works on the device that is hosting the quiz.</p></div>`;
+            if (S.phase === "lobby") return lobbyHost();
+            return S.mode === "team" ? teamHost() : raceHost();
+          }
+          const cfg = () => ({
+            mode: $("md").value, groups: $("gn").value.split(","),
+            timeSec: $("ts") ? $("ts").value : S.timeSec, mainSec: $("ms") ? $("ms").value : S.mainSec,
+            bonusSec: $("bs") ? $("bs").value : S.bonusSec, pts: $("pt") ? $("pt").value : S.pts,
+          });
+          const togglePick = (f) => { picked.has(f) ? picked.delete(f) : picked.add(f); render(); };
+          const saveCfg = () => act("/api/host/config", cfg());
+          const startGame = async () => {
+            try { await api("/api/host/config", cfg()); await api("/api/host/start", { cats: [...picked], count: cntVal }); } catch (e) { alert(e.message); }
+          };
+          const pickQ = (n) => act("/api/host/pick", { n, group: $("tg").value });
+          const reloadBank = async () => { await act("/api/host/reload"); await loadInfo(); };
+
+          // ---------- wiring ----------
+          function render() {
+            if (!S) return;
+            if (view === "host") {
+              paint($("hostPanel"), hostHTML());
+              paint($("hostRoster"), S.phase === "lobby" ? `<div class="panel"><h2>Players joined</h2>${roster()}</div>` : "");
+            }
+            const nm = $("nm"), keep = nm ? { v: nm.value, f: document.activeElement === nm, g: $("gp") && $("gp").value } : null;
+            paint($("main"), view === "board" ? boardHTML() : playerHTML());
+            if (keep && $("nm")) { $("nm").value = keep.v; if (keep.g && $("gp")) $("gp").value = keep.g; if (keep.f) $("nm").focus(); }
+            paint($("side"), standings());
+          }
+          setInterval(() => {
+            const live = S && (S.phase === "question" || S.phase === "bonus");
+            const left = live ? Math.max(0, Math.ceil((S.endsAt - (Date.now() + skew)) / 1000)) : null;
+            document.querySelectorAll(".timer").forEach((t) => (t.textContent = left === null ? "" : left + "s"));
+          }, 250);
+
+          async function loadInfo() {
+            info = await (await fetch("/api/info")).json();
+            info.bank.forEach((b) => { if (!known.has(b.file)) { known.add(b.file); picked.add(b.file); } });
+            render();
+          }
+          loadInfo();
+
+          const es = new EventSource("/api/events");
+          es.onopen = () => ($("conn").textContent = "Connected");
+          es.onerror = () => ($("conn").textContent = "Reconnecting…");
+          es.onmessage = (e) => {
+            S = JSON.parse(e.data); skew = S.now - Date.now();
+            if (S.bankV !== bankV) { bankV = S.bankV; loadInfo(); }
+            if (me && !S.players.some((p) => p.ref === me.ref)) { me = null; localStorage.removeItem("quizMe"); }
+            if (view === "host" && info && info.isHost && S.mode === "team" && ["question", "bonus", "reveal"].includes(S.phase) && S.n !== peekN) {
+              peekN = S.n;
+              api("/api/host/peek").then((d) => { peek = d; render(); }).catch(() => { peek = null; });
+            }
+            render();
+          };
+          </script>
+          </body>
+          </html>
+          QUIZ_EOF_7F3A
+      - name: Write assets/questions/index.json
+        run: |
+          mkdir -p quiz/assets/questions
+          cat > quiz/assets/questions/index.json <<'QUIZ_EOF_7F3A'
+          ["general.json","science.json","nigeria.json"]
+          QUIZ_EOF_7F3A
+      - name: Write assets/questions/general.json
+        run: |
+          mkdir -p quiz/assets/questions
+          cat > quiz/assets/questions/general.json <<'QUIZ_EOF_7F3A'
+          { "title": "General knowledge", "questions": [
+            { "q": "Which is the largest ocean?", "options": ["Atlantic", "Indian", "Arctic", "Pacific"], "answer": 3 },
+            { "q": "How many continents are there?", "options": ["5", "6", "7", "8"], "answer": 2 },
+            { "q": "What is the currency of Japan?", "options": ["Yuan", "Yen", "Won", "Baht"], "answer": 1 },
+            { "q": "Which animal is the tallest?", "options": ["Elephant", "Giraffe", "Camel", "Ostrich"], "answer": 1 },
+            { "q": "Who wrote Romeo and Juliet?", "options": ["Dickens", "Chaucer", "Shakespeare", "Austen"], "answer": 2 },
+            { "q": "Which painter made the Mona Lisa?", "options": ["Michelangelo", "Raphael", "Da Vinci", "Donatello"], "answer": 2 }
+          ] }
+          QUIZ_EOF_7F3A
+      - name: Write assets/questions/science.json
+        run: |
+          mkdir -p quiz/assets/questions
+          cat > quiz/assets/questions/science.json <<'QUIZ_EOF_7F3A'
+          { "title": "Science and tech", "questions": [
+            { "q": "What is the chemical formula of water?", "options": ["CO2", "H2O", "O2", "NaCl"], "answer": 1 },
+            { "q": "Which planet is closest to the Sun?", "options": ["Venus", "Earth", "Mercury", "Mars"], "answer": 2 },
+            { "q": "Which gas do plants absorb from the air?", "options": ["Oxygen", "Nitrogen", "Hydrogen", "Carbon dioxide"], "answer": 3 },
+            { "q": "How many bits are in a byte?", "options": ["4", "8", "16", "32"], "answer": 1 },
+            { "q": "What is the hardest natural substance?", "options": ["Gold", "Iron", "Diamond", "Quartz"], "answer": 2 },
+            { "q": "What does CSS stand for?", "options": ["Cascading Style Sheets", "Computer Style Syntax", "Creative Site Scripts", "Colorful Style Systems"], "answer": 0 }
+          ] }
+          QUIZ_EOF_7F3A
+      - name: Write assets/questions/nigeria.json
+        run: |
+          mkdir -p quiz/assets/questions
+          cat > quiz/assets/questions/nigeria.json <<'QUIZ_EOF_7F3A'
+          { "title": "Nigeria", "questions": [
+            { "q": "What is the capital of Nigeria?", "options": ["Lagos", "Kano", "Abuja", "Ibadan"], "answer": 2 },
+            { "q": "In which year did Nigeria gain independence?", "options": ["1957", "1960", "1963", "1966"], "answer": 1 },
+            { "q": "Which river gives Nigeria its name?", "options": ["Benue", "Niger", "Congo", "Volta"], "answer": 1 },
+            { "q": "How many states does Nigeria have?", "options": ["30", "33", "36", "38"], "answer": 2 },
+            { "q": "What is Nigeria's currency?", "options": ["Cedi", "Naira", "Rand", "Shilling"], "answer": 1 },
+            { "q": "Which is Nigeria's largest city by population?", "options": ["Abuja", "Kano", "Port Harcourt", "Lagos"], "answer": 3 }
+          ] }
+          QUIZ_EOF_7F3A
+      - uses: actions/upload-artifact@v4
+        with:
+          name: project
+          path: quiz
+
+  android:
+    needs: source
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: project
+          path: .
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Generate Android project files
+        run: |
+          flutter create --org com.quiznight --project-name quiz_night --platforms=android _shell
+          cp -r _shell/android android
+          rm -rf _shell
+          M=android/app/src/main/AndroidManifest.xml
+          sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>\n    <application android:usesCleartextTraffic="true"#' $M
+          sed -i 's#android:label="quiz_night"#android:label="Quiz night"#' $M
+      - run: flutter pub get
+      - run: flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quiz-night-android
+          path: build/app/outputs/flutter-apk/app-release.apk
+
+  windows:
+    needs: source
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: project
+          path: .
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Generate Windows project files
+        shell: bash
+        run: |
+          flutter create --org com.quiznight --project-name quiz_night --platforms=windows _shell
+          cp -r _shell/windows windows
+          rm -rf _shell
+      - run: flutter pub get
+      - run: flutter build windows --release
+      - name: Zip the Windows app
+        shell: pwsh
+        run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath quiz-night-windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quiz-night-windows
+          path: quiz-night-windows.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [android, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/**/*
