@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quiz night</title>
+<style>
+  :root { --bg:#10192e; --panel:#1a2745; --ink:#f3efe0; --muted:#9fabc9; --gold:#f5a524; --good:#5fe3a1; --bad:#ff7b7b; --line:#2d3f6d;
+    font-family:"Trebuchet MS","Segoe UI",sans-serif; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); }
+  #app { max-width:1100px; margin:0 auto; padding:20px 18px 60px; }
+  header { display:flex; justify-content:space-between; align-items:baseline; margin-bottom:16px; }
+  h1 { margin:0; font-size:1.9rem; } h2 { margin:0 0 12px; font-size:1.1rem; }
+  small, .sub { color:var(--muted); } .sub { margin:0 0 10px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:18px; margin-bottom:16px; }
+  .cols { display:grid; grid-template-columns:1.5fr 1fr; gap:16px; align-items:start; }
+  @media (max-width:760px) { .cols { grid-template-columns:1fr; } }
+  input, select { width:100%; padding:11px 12px; margin:0 0 12px; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:var(--ink); font:inherit; }
+  label { display:block; color:var(--muted); font-size:.9rem; margin-bottom:4px; }
+  .check { display:flex; gap:10px; align-items:center; color:var(--ink); font-size:1rem; margin:0 0 8px; }
+  .check input { width:auto; margin:0; }
+  button { font:inherit; cursor:pointer; }
+  .btn { background:var(--gold); color:#10192e; border:0; padding:11px 18px; border-radius:8px; font-weight:700; margin:0 8px 8px 0; }
+  .btn.alt { background:transparent; color:var(--ink); border:1px solid var(--line); }
+  .opt { display:block; width:100%; text-align:left; background:var(--bg); color:var(--ink); border:1px solid var(--line); border-radius:8px; padding:14px; margin-bottom:10px; font-size:1.05rem; }
+  .opt:hover:not(:disabled) { border-color:var(--gold); }
+  .opt.pick { border-color:var(--gold); background:#26396a; }
+  .opt.right { border-color:var(--good); background:#164538; }
+  .opt.wrong { border-color:var(--bad); background:#4a2330; }
+  .meta { display:flex; justify-content:space-between; color:var(--muted); margin-bottom:8px; }
+  .timer { color:var(--gold); font-weight:700; font-size:1.2rem; }
+  .q { font-size:1.4rem; margin:0 0 16px; }
+  .banner { padding:12px 14px; border-radius:8px; background:#26396a; margin:0 0 14px; }
+  .banner.good { background:#164538; } .banner.bad { background:#4a2330; }
+  .gband { display:flex; justify-content:space-between; align-items:baseline; padding:12px 16px; border-radius:10px; color:#fff; font-weight:800; font-size:1.25rem; margin-bottom:14px; }
+  .gband small { color:#fff; opacity:.85; font-weight:600; font-size:.95rem; }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px; }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; margin-top:14px; }
+  .chip { border:2px solid var(--line); border-radius:999px; padding:6px 12px; font-size:.9rem; }
+  .tiles { display:grid; grid-template-columns:repeat(auto-fill,minmax(56px,1fr)); gap:8px; margin:12px 0 16px; }
+  .tile { padding:14px 0; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:var(--ink); font-weight:800; font-size:1.05rem; }
+  .tile:disabled { opacity:.3; cursor:default; } .tile:hover:not(:disabled) { border-color:var(--gold); }
+  .rost { margin:0 0 10px; }
+  .grp { margin-bottom:14px; } .gl { display:flex; justify-content:space-between; margin-bottom:4px; font-weight:700; }
+  .bar { height:10px; background:var(--bg); border-radius:5px; overflow:hidden; } .bar i { display:block; height:100%; background:var(--gold); transition:width .4s; }
+  ol.feed { list-style:none; margin:0; padding:0; }
+  ol.feed li { display:flex; justify-content:space-between; padding:8px 0; border-bottom:1px solid var(--line); }
+  .err { color:var(--bad); min-height:1.2em; margin:0 0 8px; }
+  .url { font-size:1.4rem; font-weight:700; color:var(--gold); word-break:break-all; margin:0 0 6px; }
+  .big { font-size:2.6rem; font-weight:800; color:var(--gold); margin:0 0 8px; }
+  body.board #app { max-width:1500px; } body.board h1 { font-size:2.6rem; }
+  body.board .q { font-size:2.4rem; } body.board .opt { font-size:1.6rem; padding:20px; }
+  body.board .gl { font-size:1.5rem; } body.board .bar { height:16px; } body.board .url { font-size:2.4rem; }
+  body.board .banner, body.board .chip { font-size:1.3rem; }
+  :focus-visible { outline:2px solid var(--gold); outline-offset:2px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header><h1>Quiz night</h1><small id="conn">Connecting…</small></header>
+  <div id="hostPanel"></div>
+  <div id="hostRoster"></div>
+  <div class="cols"><div id="main"></div><div class="panel" id="side"></div></div>
+</div>
+
+<script>
+const view = location.pathname === "/host" ? "host" : location.pathname === "/board" ? "board" : "play";
+if (view === "board") document.body.classList.add("board");
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmt = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
+const letters = "ABCDEF";
+let S = null, info = null, skew = 0, me = JSON.parse(localStorage.getItem("quizMe") || "null");
+const picked = new Set(), known = new Set(), pickMap = {};
+let bankV = null, peek = null, peekN = -1, cntVal = "";
+
+const api = async (path, body) => {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || "Something went wrong.");
+  return d;
+};
+// Only touch the DOM when the markup changed, so typing in inputs is never interrupted.
+const paint = (el, html) => { if (el._h !== html) { el._h = html; el.innerHTML = html; } };
+const act = (path, body) => api(path, body).catch((e) => alert(e.message));
+const gcol = (name) => ((S.groups.find((g) => g.name === name) || {}).color) || "#6b7785";
+const myPlayer = () => (me ? S.players.find((p) => p.ref === me.ref) : null);
+
+// ---------- shared pieces ----------
+function standings() {
+  const max = Math.max(1, ...S.groups.map((g) => g.score));
+  const groups = [...S.groups].sort((a, b) => b.score - a.score).map((g) => `
+    <div class="grp"><div class="gl"><span><i class="dot" style="background:${g.color}"></i>${esc(g.name)} <small>${g.members}${g.cap ? "/" + g.cap : ""} players</small></span><b>${fmt(g.score)}</b></div>
+    <div class="bar"><i style="width:${(g.score / max) * 100}%;background:${g.color}"></i></div></div>`).join("");
+  const top = [...S.players].filter((p) => p.score > 0).sort((a, b) => b.score - a.score).slice(0, 8);
+  return `<h2>Groups</h2>${groups}` + (top.length ? `<h2>Top players</h2><ol class="feed">${top.map((p) => `<li><span><i class="dot" style="background:${gcol(p.group)}"></i>${esc(p.name)} <small>${esc(p.group)}</small></span><b>${fmt(p.score)}</b></li>`).join("")}</ol>` : "");
+}
+function roster() {
+  return S.groups.map((g) => `<div class="rost"><b style="color:${g.color}">${esc(g.name)}</b> <small>${g.members}${g.cap ? "/" + g.cap : ""}</small><br>${S.players.filter((p) => p.group === g.name).map((p) => esc(p.name)).join(", ") || '<span class="sub">no one yet</span>'}</div>`).join("");
+}
+function finalHTML() {
+  const g = [...S.groups].sort((a, b) => b.score - a.score), tie = g.length > 1 && g[0].score === g[1].score;
+  const top = [...S.players].filter((p) => p.score > 0).sort((a, b) => b.score - a.score).slice(0, 5);
+  return `<div class="panel"><h2>Final result</h2><p class="big">${tie ? "It's a tie" : esc(g[0].name) + " wins"}</p>
+    <p class="sub">${g.map((x) => `${esc(x.name)}: ${fmt(x.score)}`).join(" &nbsp;|&nbsp; ")}</p>
+    ${top.length ? `<h2>Best individuals</h2><ol class="feed">${top.map((p) => `<li><span>${esc(p.name)} <small>${esc(p.group)}</small></span><b>${fmt(p.score)}</b></li>`).join("")}</ol>` : ""}</div>`;
+}
+
+// ---------- fastest-finger mode ----------
+function feed() {
+  const c = S.answers.filter((a) => a.correct);
+  return c.length
+    ? `<h2>Answered correctly</h2><ol class="feed">${c.map((a, i) => `<li><span>${i + 1}. ${esc(a.name)} <small>${esc(a.group)}</small></span><span>${(a.ms / 1000).toFixed(1)}s</span></li>`).join("")}</ol>`
+    : `<p class="sub">Nobody has it right yet.</p>`;
+}
+const winnerLine = () => S.winner
+  ? `<div class="banner good"><b>${esc(S.winner.name)}</b> (${esc(S.winner.group)}) was first and wins the point.</div>`
+  : `<div class="banner bad">Nobody got this one right.</div>`;
+function raceQuestionHTML(interactive) {
+  const q = S.question, rev = S.phase === "reveal", mine = me && S.answers.find((a) => a.ref === me.ref), pick = pickMap[S.n];
+  const opts = q.options.map((t, i) => {
+    const cls = rev ? (i === S.correct ? "right" : i === pick ? "wrong" : "") : i === pick ? "pick" : "";
+    return `<button class="opt ${cls}" ${!interactive || rev || mine ? "disabled" : ""} onclick="answer(${i})">${esc(t)}</button>`;
+  }).join("");
+  const head = `<div class="meta"><span>Question ${S.n} of ${S.total}</span><span class="timer"></span></div><h2 class="q">${esc(q.q)}</h2>`;
+  let extra = "";
+  if (rev) extra = winnerLine() + feed();
+  else if (!interactive) extra = `<p class="sub">${S.answers.length} of ${S.players.length} players have answered.</p>`;
+  else if (mine) extra = `<div class="banner ${mine.correct ? "good" : "bad"}">${mine.correct ? "Correct." : "Not this time."} Waiting for the others.</div>` + feed();
+  return `<div class="panel">${head}${opts}${extra}</div>`;
+}
+function answer(i) {
+  pickMap[S.n] = i; render();
+  api("/api/answer", { id: me.id, choice: i }).catch((e) => { delete pickMap[S.n]; render(); alert(e.message); });
+}
+
+// ---------- team mode ----------
+function canAnswer() {
+  const p = myPlayer(); if (!p) return false;
+  const st = S.gstat.find((x) => x.name === p.group);
+  if (!st || st.answered) return false;
+  return S.phase === "question" ? p.group === S.turn : S.phase === "bonus" ? p.group !== S.turn : false;
+}
+function teamStatus() {
+  if (S.phase === "question") return `<div class="banner" style="border-left:6px solid ${gcol(S.turn)}"><b>${esc(S.turn)}</b> is answering for ${fmt(S.pts)} point${S.pts === 1 ? "" : "s"}.</div>`;
+  if (S.phase === "bonus") return `<div class="banner"><b>Bonus round.</b> The other groups can answer for half points (${fmt(S.pts / 2)}). The first correct group wins them.</div>`;
+  const a = S.awarded;
+  return a
+    ? `<div class="banner good"><b>${esc(a.name)}</b> (${esc(a.group)}) ${a.kind === "bonus" ? "wins the bonus" : "answered correctly"} and earns ${fmt(a.points)} point${a.points === 1 ? "" : "s"}.</div>`
+    : `<div class="banner bad">Nobody got it right.</div>`;
+}
+function chips() {
+  return `<div class="chips">${S.gstat.map((g) => {
+    let t;
+    if (g.answered) t = g.correct ? "answered correctly" : "answered wrongly";
+    else if (S.phase === "question") t = g.name === S.turn ? "discussing…" : "waiting";
+    else if (S.phase === "bonus") t = g.name === S.turn ? "no answer" : "can answer";
+    else t = "no answer";
+    const by = g.answered ? ` (${esc(g.by)})` : "";
+    const ch = S.phase === "reveal" && g.answered ? `, chose ${letters[g.choice]}` : "";
+    return `<span class="chip" style="border-color:${gcol(g.name)}"><b>${esc(g.name)}</b>: ${t}${by}${ch}</span>`;
+  }).join("")}</div>`;
+}
+function waitNote(st) {
+  if (st && st.answered) return `Your group's answer is locked in (by ${esc(st.by)}).`;
+  if (S.phase === "question") return `${esc(S.turn)} is answering. If they miss, the bonus round opens for you.`;
+  return "Your group had its turn. The other groups are answering the bonus now.";
+}
+function teamQuestionHTML(interactive) {
+  const q = S.question, rev = S.phase === "reveal", can = interactive && canAnswer(), pick = pickMap[S.n];
+  const p = myPlayer(), st = p && S.gstat.find((g) => g.name === p.group);
+  const opts = q.options.map((t, i) => {
+    const cls = rev ? (i === S.correct ? "right" : interactive && st && st.choice === i ? "wrong" : "") : i === pick ? "pick" : "";
+    return `<button class="opt ${cls}" ${can ? "" : "disabled"} onclick="choose(${i})">${letters[i]}. ${esc(t)}</button>`;
+  }).join("");
+  let action = "";
+  if (can) action = pick !== undefined
+    ? `<button class="btn" onclick="lock()">Lock in answer for ${esc(p.group)}</button>`
+    : `<p class="sub">Discuss with your group, tap an option, then lock it in. The first lock-in is your group's answer.</p>`;
+  else if (interactive && (S.phase === "question" || S.phase === "bonus")) action = `<p class="sub">${waitNote(st)}</p>`;
+  const head = `<div class="meta"><span>Question ${S.n}</span><span class="timer"></span></div><h2 class="q">${esc(q.q)}</h2>`;
+  return `<div class="panel">${head}${opts}${action}${teamStatus()}${chips()}</div>`;
+}
+function choose(i) { if (!canAnswer()) return; pickMap[S.n] = i; render(); }
+function lock() {
+  const i = pickMap[S.n]; if (i === undefined) return;
+  api("/api/answer", { id: me.id, choice: i }).then(render).catch((e) => { delete pickMap[S.n]; render(); alert(e.message); });
+}
+
+// ---------- player ----------
+function playerHTML() {
+  if (!me) return `<div class="panel"><h2>${view === "host" ? "Play on this device too (optional)" : "Join the game"}</h2>
+    <label for="nm">Your name</label><input id="nm" maxlength="20" autocomplete="off">
+    <label for="gp">Your group</label><select id="gp">${S.groups.map((g) => {
+      const full = g.cap && g.members >= g.cap;
+      return `<option value="${esc(g.name)}" ${full ? "disabled" : ""}>${esc(g.name)}${g.cap ? ` (${g.members}/${g.cap})` : ""}${full ? " full" : ""}</option>`;
+    }).join("")}</select>
+    <p class="err" id="err"></p><button class="btn" onclick="join()">Join</button></div>`;
+  const mp = myPlayer();
+  const band = `<div class="gband" style="background:${gcol(mp.group)}"><span>${esc(mp.group)}</span><small>${esc(me.name)}</small></div>`;
+  if (S.phase === "lobby") return band + `<div class="panel"><h2>You're in</h2><p class="sub">Waiting for the host to start. Your group so far:</p>${S.players.filter((p) => p.group === mp.group).map((p) => esc(p.name)).join(", ")}</div>`;
+  if (S.phase === "finished") return band + finalHTML();
+  if (S.mode === "team") {
+    if (S.phase === "board") return band + `<div class="panel"><h2>Waiting for the host to choose a question…</h2><p class="sub">Next group in turn: <b style="color:${gcol(S.next)}">${esc(S.next)}</b></p></div>`;
+    return band + teamQuestionHTML(true);
+  }
+  return band + raceQuestionHTML(true);
+}
+async function join() {
+  try {
+    const name = $("nm").value.trim(), d = await api("/api/join", { name, group: $("gp").value });
+    me = { id: d.id, ref: d.ref, name }; localStorage.setItem("quizMe", JSON.stringify(me)); render();
+  } catch (e) { $("err").textContent = e.message; }
+}
+
+// ---------- big screen ----------
+function boardHTML() {
+  if (S.phase === "lobby") {
+    const urls = info && info.urls.length ? info.urls : [location.origin];
+    return `<div class="panel"><h2>Join on this Wi-Fi</h2>${urls.map((u) => `<p class="url">${esc(u)}</p>`).join("")}
+      <p class="sub">Open the address in a browser, enter your name and pick your group.</p></div><div class="panel"><h2>Groups</h2>${roster()}</div>`;
+  }
+  if (S.phase === "finished") return finalHTML();
+  if (S.mode === "team") {
+    return S.phase === "board"
+      ? `<div class="panel"><h2>The host is choosing the next question…</h2><p class="sub">${S.board.filter((t) => t.used).length} of ${S.board.length} questions used. Next group in turn: <b style="color:${gcol(S.next)}">${esc(S.next)}</b></p></div>`
+      : teamQuestionHTML(false);
+  }
+  return raceQuestionHTML(false);
+}
+
+// ---------- host ----------
+const finishedPanel = () => `<div class="panel"><h2>Quiz finished</h2><button class="btn" onclick="act('/api/host/reset')">Back to lobby (keep players)</button></div>`;
+function lobbyHost() {
+  const urls = info.urls.map((u) => `<p class="url">${esc(u)}</p>`).join("") || '<p class="sub">No Wi-Fi address found. Connect this device to the Wi-Fi or hotspot first.</p>';
+  const gn = S.groups.map((g) => g.name + (g.cap ? ":" + g.cap : "")).join(", "), team = S.mode === "team";
+  return `<div class="panel"><h2>Host controls</h2><p class="sub">Players join at:</p>${urls}
+    <label for="md">Game style</label>
+    <select id="md" onchange="saveCfg()"><option value="race" ${team ? "" : "selected"}>Fastest finger: everyone races</option><option value="team" ${team ? "selected" : ""}>Team mode: groups discuss, host picks questions</option></select>
+    <label for="gn">Groups and sizes, like Group A:4, Group B:4 (leave off the number for no limit)</label>
+    <input id="gn" value="${esc(gn)}" onchange="saveCfg()">
+    ${team
+      ? `<label for="ms">Seconds for the group's turn</label><input id="ms" type="number" min="5" value="${S.mainSec}" onchange="saveCfg()">
+         <label for="bs">Seconds for the bonus round</label><input id="bs" type="number" min="5" value="${S.bonusSec}" onchange="saveCfg()">
+         <label for="pt">Points per question (the bonus is half)</label><input id="pt" type="number" min="1" value="${fmt(S.pts)}" onchange="saveCfg()">`
+      : `<label for="ts">Seconds per question</label><input id="ts" type="number" min="5" max="120" value="${S.timeSec}" onchange="saveCfg()">`}
+    <h2>Choose question sections</h2>
+    ${info.bank.length ? info.bank.map((b) => `<label class="check"><input type="checkbox" ${picked.has(b.file) ? "checked" : ""} onchange="togglePick('${esc(b.file)}')"> ${esc(b.title)} <small>${b.count} questions</small></label>`).join("") : '<p class="sub">No questions yet. Tap Import questions in the app.</p>'}
+    <label for="cnt">${team ? "How many questions on the board?" : "How many questions in total?"} (leave empty to use all selected)</label>
+    <input id="cnt" type="number" min="1" value="${esc(cntVal)}" oninput="cntVal=this.value">
+    <button class="btn" onclick="startGame()">Start quiz</button><button class="btn alt" onclick="reloadBank()">Reload question files</button></div>`;
+}
+function teamHost() {
+  const pk = peek && peek.n === S.n ? `<div class="banner">Answer: <b>${letters[peek.answer]}. ${esc(peek.options[peek.answer])}</b> <small>(shown only on this host screen)</small></div>` : "";
+  if (S.phase === "board") {
+    const tiles = S.board.map((t) => `<button class="tile" ${t.used ? "disabled" : ""} onclick="pickQ(${t.n})">${t.n}</button>`).join("");
+    return `<div class="panel"><h2>Choose a question number</h2>
+      <label for="tg">Group in turn</label><select id="tg">${S.groups.map((g) => `<option ${g.name === S.next ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select>
+      <div class="tiles">${tiles}</div><button class="btn alt" onclick="act('/api/host/finish')">Finish quiz</button></div>`;
+  }
+  if (S.phase === "question") return `<div class="panel"><h2>Question ${S.n}: ${esc(S.turn)} is answering</h2><p>Time left: <span class="timer"></span></p>${pk}
+    <p class="sub">Read the question aloud. It is also on every screen.</p>
+    <button class="btn" onclick="act('/api/host/pass')">Pass to other groups now</button><button class="btn alt" onclick="act('/api/host/skip')">End question</button></div>`;
+  if (S.phase === "bonus") return `<div class="panel"><h2>Question ${S.n}: bonus round</h2><p>Time left: <span class="timer"></span></p>${pk}
+    <button class="btn alt" onclick="act('/api/host/skip')">End question</button></div>`;
+  if (S.phase === "reveal") return `<div class="panel"><h2>Question ${S.n} is closed</h2>${pk}
+    <button class="btn" onclick="act('/api/host/next')">${S.board.every((t) => t.used) ? "Show final result" : "Choose next question"}</button></div>`;
+  return finishedPanel();
+}
+function raceHost() {
+  if (S.phase === "question") return `<div class="panel"><h2>Question ${S.n} of ${S.total}</h2><p class="sub">${S.answers.length} of ${S.players.length} answered.</p>
+    <button class="btn" onclick="act('/api/host/skip')">End question now</button></div>`;
+  if (S.phase === "reveal") return `<div class="panel"><h2>Question ${S.n} of ${S.total} is closed</h2>
+    <button class="btn" onclick="act('/api/host/next')">${S.n >= S.total ? "Show final result" : "Next question"}</button></div>`;
+  return finishedPanel();
+}
+function hostHTML() {
+  if (!info) return "";
+  if (!info.isHost) return `<div class="panel"><h2>Host panel</h2><p class="sub">The host panel only works on the device that is hosting the quiz.</p></div>`;
+  if (S.phase === "lobby") return lobbyHost();
+  return S.mode === "team" ? teamHost() : raceHost();
+}
+const cfg = () => ({
+  mode: $("md").value, groups: $("gn").value.split(","),
+  timeSec: $("ts") ? $("ts").value : S.timeSec, mainSec: $("ms") ? $("ms").value : S.mainSec,
+  bonusSec: $("bs") ? $("bs").value : S.bonusSec, pts: $("pt") ? $("pt").value : S.pts,
+});
+const togglePick = (f) => { picked.has(f) ? picked.delete(f) : picked.add(f); render(); };
+const saveCfg = () => act("/api/host/config", cfg());
+const startGame = async () => {
+  try { await api("/api/host/config", cfg()); await api("/api/host/start", { cats: [...picked], count: cntVal }); } catch (e) { alert(e.message); }
+};
+const pickQ = (n) => act("/api/host/pick", { n, group: $("tg").value });
+const reloadBank = async () => { await act("/api/host/reload"); await loadInfo(); };
+
+// ---------- wiring ----------
+function render() {
+  if (!S) return;
+  if (view === "host") {
+    paint($("hostPanel"), hostHTML());
+    paint($("hostRoster"), S.phase === "lobby" ? `<div class="panel"><h2>Players joined</h2>${roster()}</div>` : "");
+  }
+  const nm = $("nm"), keep = nm ? { v: nm.value, f: document.activeElement === nm, g: $("gp") && $("gp").value } : null;
+  paint($("main"), view === "board" ? boardHTML() : playerHTML());
+  if (keep && $("nm")) { $("nm").value = keep.v; if (keep.g && $("gp")) $("gp").value = keep.g; if (keep.f) $("nm").focus(); }
+  paint($("side"), standings());
+}
+setInterval(() => {
+  const live = S && (S.phase === "question" || S.phase === "bonus");
+  const left = live ? Math.max(0, Math.ceil((S.endsAt - (Date.now() + skew)) / 1000)) : null;
+  document.querySelectorAll(".timer").forEach((t) => (t.textContent = left === null ? "" : left + "s"));
+}, 250);
+
+async function loadInfo() {
+  info = await (await fetch("/api/info")).json();
+  info.bank.forEach((b) => { if (!known.has(b.file)) { known.add(b.file); picked.add(b.file); } });
+  render();
+}
+loadInfo();
+
+const es = new EventSource("/api/events");
+es.onopen = () => ($("conn").textContent = "Connected");
+es.onerror = () => ($("conn").textContent = "Reconnecting…");
+es.onmessage = (e) => {
+  S = JSON.parse(e.data); skew = S.now - Date.now();
+  if (S.bankV !== bankV) { bankV = S.bankV; loadInfo(); }
+  if (me && !S.players.some((p) => p.ref === me.ref)) { me = null; localStorage.removeItem("quizMe"); }
+  if (view === "host" && info && info.isHost && S.mode === "team" && ["question", "bonus", "reveal"].includes(S.phase) && S.n !== peekN) {
+    peekN = S.n;
+    api("/api/host/peek").then((d) => { peek = d; render(); }).catch(() => { peek = null; });
+  }
+  render();
+};
+</script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+{ "title": "Science and tech", "questions": [
+  { "q": "What is the chemical formula of water?", "options": ["CO2", "H2O", "O2", "NaCl"], "answer": 1 },
+  { "q": "Which planet is closest to the Sun?", "options": ["Venus", "Earth", "Mercury", "Mars"], "answer": 2 },
+  { "q": "Which gas do plants absorb from the air?", "options": ["Oxygen", "Nitrogen", "Hydrogen", "Carbon dioxide"], "answer": 3 },
+  { "q": "How many bits are in a byte?", "options": ["4", "8", "16", "32"], "answer": 1 },
+  { "q": "What is the hardest natural substance?", "options": ["Gold", "Iron", "Diamond", "Quartz"], "answer": 2 },
+  { "q": "What does CSS stand for?", "options": ["Cascading Style Sheets", "Computer Style Syntax", "Creative Site Scripts", "Colorful Style Systems"], "answer": 0 }
+] }

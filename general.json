@@ -1,0 +1,8 @@
+{ "title": "General knowledge", "questions": [
+  { "q": "Which is the largest ocean?", "options": ["Atlantic", "Indian", "Arctic", "Pacific"], "answer": 3 },
+  { "q": "How many continents are there?", "options": ["5", "6", "7", "8"], "answer": 2 },
+  { "q": "What is the currency of Japan?", "options": ["Yuan", "Yen", "Won", "Baht"], "answer": 1 },
+  { "q": "Which animal is the tallest?", "options": ["Elephant", "Giraffe", "Camel", "Ostrich"], "answer": 1 },
+  { "q": "Who wrote Romeo and Juliet?", "options": ["Dickens", "Chaucer", "Shakespeare", "Austen"], "answer": 2 },
+  { "q": "Which painter made the Mona Lisa?", "options": ["Michelangelo", "Raphael", "Da Vinci", "Donatello"], "answer": 2 }
+] }

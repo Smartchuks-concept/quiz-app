@@ -1,0 +1,22 @@
+name: quiz_night
+description: Offline Wi-Fi quiz. One device hosts, the rest join. Android and Windows.
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.5.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  webview_flutter: ^4.9.0
+  wakelock_plus: ^1.2.8
+  file_picker: ^8.1.2
+  path_provider: ^2.1.4
+  url_launcher: ^6.3.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/index.html
+    - assets/questions/

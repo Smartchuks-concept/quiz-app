@@ -1,0 +1,8 @@
+{ "title": "Nigeria", "questions": [
+  { "q": "What is the capital of Nigeria?", "options": ["Lagos", "Kano", "Abuja", "Ibadan"], "answer": 2 },
+  { "q": "In which year did Nigeria gain independence?", "options": ["1957", "1960", "1963", "1966"], "answer": 1 },
+  { "q": "Which river gives Nigeria its name?", "options": ["Benue", "Niger", "Congo", "Volta"], "answer": 1 },
+  { "q": "How many states does Nigeria have?", "options": ["30", "33", "36", "38"], "answer": 2 },
+  { "q": "What is Nigeria's currency?", "options": ["Cedi", "Naira", "Rand", "Shilling"], "answer": 1 },
+  { "q": "Which is Nigeria's largest city by population?", "options": ["Abuja", "Kano", "Port Harcourt", "Lagos"], "answer": 3 }
+] }
