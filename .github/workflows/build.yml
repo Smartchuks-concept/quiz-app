@@ -658,12 +658,15 @@ jobs:
             // ---- team mode ----
             List<Map<String, dynamic>> _gstat() => groups.map((g) {
                   final a = gAns[g];
+                  final by = a == null ? null : a['name'];
+                  final ok = a == null ? null : a['correct'];
+                  final ch = (a == null || phase != 'reveal') ? null : a['choice'];
                   return <String, dynamic>{
                     'name': g,
                     'answered': a != null,
-                    'by': a?['name'],
-                    'correct': a?['correct'],
-                    'choice': phase == 'reveal' ? a?['choice'] : null,
+                    'by': by,
+                    'correct': ok,
+                    'choice': ch,
                   };
                 }).toList();
 
@@ -724,7 +727,8 @@ jobs:
               final g = p.group;
               if (phase == 'question' && g != turnGroup) throw ApiError(409, '$turnGroup is answering. Wait for the bonus round.');
               if (phase == 'bonus' && g == turnGroup) throw ApiError(409, 'Your group already had its turn.');
-              final by = gAns[g]?['name'];
+              final prev = gAns[g];
+              final by = prev == null ? null : prev['name'];
               if (by != null) throw ApiError(409, '$by already locked in the answer for your group.');
               final correct = choice == q!.answer;
               gAns[g] = {'ref': p.ref, 'name': p.name, 'choice': choice, 'correct': correct, 'ms': DateTime.now().millisecondsSinceEpoch - startedAt};
